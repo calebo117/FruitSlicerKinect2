@@ -1,0 +1,15 @@
+{
+  "name": "kinect-bridge",
+  "version": "1.0.0",
+  "description": "WebSocket bridge between Xbox Kinect and browser games",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "optionalDependencies": {
+    "kinect2": "^0.2.6"
+  }
+}

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Kinect Debug</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #111; color: #eee; font-family: monospace; display: flex; height: 100vh; }
+
+  #canvas-wrap {
+    position: relative;
+    width: 640px; height: 480px;
+    flex-shrink: 0;
+    background: #1a1a2e;
+    border-right: 1px solid #333;
+  }
+
+  canvas { width: 640px; height: 480px; }
+
+  #panel {
+    flex: 1;
+    padding: 20px;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.8;
+  }
+
+  h2 { color: #ffc840; font-size: 14px; margin-bottom: 12px; }
+
+  #status {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 4px;
+    font-size: 12px;
+    margin-bottom: 16px;
+    background: #ff4444;
+    color: #fff;
+  }
+  #status.ok { background: #2ecc71; color: #000; }
+
+  .joint-row { display: flex; gap: 12px; padding: 2px 0; border-bottom: 1px solid #222; }
+  .joint-name { width: 140px; color: #aaa; }
+  .val { color: #7ecfff; }
+  .val.bad { color: #ff6b6b; }
+  .val.ok { color: #2ecc71; }
+
+  #raw { margin-top: 16px; color: #555; font-size: 11px; white-space: pre-wrap; }
+
+  #instructions {
+    background: #1a1a2e;
+    border: 1px solid #333;
+    border-radius: 6px;
+    padding: 12px;
+    margin-bottom: 16px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #bbb;
+  }
+  #instructions strong { color: #ffc840; }
+</style>
+</head>
+<body>
+
+<div id="canvas-wrap">
+  <canvas id="c" width="640" height="480"></canvas>
+</div>
+
+<div id="panel">
+  <h2>Kinect Debug View</h2>
+
+  <div id="instructions">
+    <strong>How to use:</strong><br>
+    1. Run <code>node debug-server.js</code> in your terminal<br>
+    2. Stand in front of your Kinect (1.5–3m away)<br>
+    3. Watch the skeleton appear on the left<br>
+    4. Check colorX/colorY values — they should be 0.0–1.0<br>
+    5. If values look wrong, report them back!
+  </div>
+
+  <div id="status">● Connecting to debug server…</div>
+
+  <div id="joints-table"></div>
+  <div id="raw"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 640, H = 480;
+
+const statusEl = document.getElementById('status');
+const jointsTable = document.getElementById('joints-table');
+const rawEl = document.getElementById('raw');
+
+// Skeleton connections
+const BONES = [
+  ['head','neck'],['neck','spineShoulder'],['spineShoulder','spineMid'],
+  ['spineMid','spineBase'],
+  ['spineShoulder','shoulderLeft'],['shoulderLeft','elbowLeft'],['elbowLeft','wristLeft'],['wristLeft','handLeft'],
+  ['spineShoulder','shoulderRight'],['shoulderRight','elbowRight'],['elbowRight','wristRight'],['wristRight','handRight'],
+  ['spineBase','hipLeft'],['hipLeft','kneeLeft'],['kneeLeft','ankleLeft'],['ankleLeft','footLeft'],
+  ['spineBase','hipRight'],['hipRight','kneeRight'],['kneeRight','ankleRight'],['ankleRight','footRight'],
+];
+
+// Priority joints to show in table
+const KEY_JOINTS = ['head','handLeft','handRight','wristLeft','wristRight','shoulderLeft','shoulderRight','spineBase'];
+
+let lastData = null;
+
+const ws = new WebSocket('ws://localhost:8081');
+ws.onopen = () => { statusEl.textContent = '● Debug server connected'; statusEl.className = 'ok'; };
+ws.onclose = () => { statusEl.textContent = '● Disconnected — is debug-server.js running?'; statusEl.className = ''; };
+ws.onerror = () => { statusEl.textContent = '● Cannot connect — run: node debug-server.js'; statusEl.className = ''; };
+
+ws.onmessage = (e) => {
+  const { joints } = JSON.parse(e.data);
+  lastData = joints;
+
+  // Update table
+  let html = '';
+  for (const name of KEY_JOINTS) {
+    const j = joints[name];
+    if (!j) continue;
+    const tracked = j.trackingState === 2 ? 'ok' : j.trackingState === 1 ? '' : 'bad';
+    const cx = j.colorX?.toFixed(4) ?? 'N/A';
+    const cy = j.colorY?.toFixed(4) ?? 'N/A';
+    const cz = j.cameraZ?.toFixed(2) ?? 'N/A';
+    html += `<div class="joint-row">
+      <span class="joint-name">${name}</span>
+      <span class="val ${tracked}">colorX: ${cx}</span>
+      <span class="val ${tracked}">colorY: ${cy}</span>
+      <span class="val">Z: ${cz}m</span>
+      <span class="val ${tracked}">state: ${j.trackingState}</span>
+    </div>`;
+  }
+  jointsTable.innerHTML = html;
+
+  // Show raw hand coords
+  const lh = joints['handLeft'];
+  const rh = joints['handRight'];
+  rawEl.textContent =
+    `→ Left hand  pixel pos: (${((lh?.colorX??0)*W).toFixed(0)}, ${((lh?.colorY??0)*H).toFixed(0)})\n` +
+    `→ Right hand pixel pos: (${((rh?.colorX??0)*W).toFixed(0)}, ${((rh?.colorY??0)*H).toFixed(0)})`;
+};
+
+// Draw loop
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#1a1a2e';
+  ctx.fillRect(0, 0, W, H);
+
+  // Grid lines
+  ctx.strokeStyle = '#222';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 64) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for (let y = 0; y <= H; y += 48) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+  // Crosshair at center
+  ctx.strokeStyle = '#333';
+  ctx.beginPath(); ctx.moveTo(W/2,0); ctx.lineTo(W/2,H); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0,H/2); ctx.lineTo(W,H/2); ctx.stroke();
+
+  ctx.font = '11px monospace';
+  ctx.fillStyle = '#333';
+  ctx.fillText('0,0', 4, 14);
+  ctx.fillText('1,1', W-28, H-4);
+
+  if (!lastData) {
+    ctx.fillStyle = '#555';
+    ctx.font = '16px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('Waiting for body data…', W/2, H/2);
+    ctx.textAlign = 'left';
+    requestAnimationFrame(draw);
+    return;
+  }
+
+  const joints = lastData;
+  const pos = (name) => {
+    const j = joints[name];
+    if (!j) return null;
+    return { x: j.colorX * W, y: j.colorY * H, tracked: j.trackingState === 2 };
+  };
+
+  // Draw bones
+  ctx.lineWidth = 2;
+  for (const [a, b] of BONES) {
+    const pa = pos(a), pb = pos(b);
+    if (!pa || !pb) continue;
+    ctx.strokeStyle = pa.tracked && pb.tracked ? '#4488ff' : '#443';
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+
+  // Draw joints
+  for (const [name, j] of Object.entries(joints)) {
+    const p = pos(name);
+    if (!p) continue;
+    const isHand = name === 'handLeft' || name === 'handRight';
+    const r = isHand ? 10 : 5;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI*2);
+    ctx.fillStyle = isHand ? (p.tracked ? '#ffc840' : '#664') : (p.tracked ? '#4cf' : '#446');
+    ctx.fill();
+  }
+
+  // Labels for hands
+  for (const side of ['handLeft','handRight']) {
+    const p = pos(side);
+    if (!p) continue;
+    ctx.fillStyle = '#ffc840';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(side, p.x + 12, p.y + 4);
+    ctx.fillStyle = '#aaa';
+    ctx.font = '10px monospace';
+    const j = joints[side];
+    ctx.fillText(`(${j.colorX?.toFixed(3)}, ${j.colorY?.toFixed(3)})`, p.x + 12, p.y + 16);
+  }
+
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>

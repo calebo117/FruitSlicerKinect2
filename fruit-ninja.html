@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Kinect Fruit Ninja</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0a0a0f;
+    overflow: hidden;
+    font-family: 'Segoe UI', sans-serif;
+    user-select: none;
+  }
+
+  canvas { display: block; }
+
+  #hud {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    padding: 20px 32px;
+    pointer-events: none;
+  }
+
+  #score-box {
+    text-align: left;
+  }
+
+  #score-label {
+    color: rgba(255,255,255,0.45);
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  #score {
+    color: #fff;
+    font-size: 52px;
+    font-weight: 700;
+    line-height: 1;
+    text-shadow: 0 0 30px rgba(255, 200, 80, 0.5);
+  }
+
+  #lives-box {
+    display: flex;
+    gap: 10px;
+    padding-top: 8px;
+  }
+
+  .life-dot {
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    background: #ff4444;
+    box-shadow: 0 0 8px #ff4444;
+    transition: opacity 0.3s;
+  }
+
+  .life-dot.lost { opacity: 0.15; box-shadow: none; background: #444; }
+
+  #combo {
+    position: absolute;
+    top: 100px; left: 50%;
+    transform: translateX(-50%);
+    color: #ffc840;
+    font-size: 28px;
+    font-weight: 700;
+    opacity: 0;
+    pointer-events: none;
+    text-shadow: 0 0 20px rgba(255,200,64,0.8);
+    transition: opacity 0.3s;
+  }
+
+  #status {
+    position: absolute;
+    bottom: 28px; left: 50%;
+    transform: translateX(-50%);
+    color: rgba(255,255,255,0.35);
+    font-size: 13px;
+    letter-spacing: 0.1em;
+  }
+
+  #status.connected { color: #4cff8a; }
+  #status.disconnected { color: #ff5555; }
+
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 10, 15, 0.85);
+    backdrop-filter: blur(4px);
+  }
+
+  #overlay h1 {
+    color: #fff;
+    font-size: 64px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin-bottom: 8px;
+  }
+
+  #overlay .sub {
+    color: rgba(255,255,255,0.5);
+    font-size: 18px;
+    margin-bottom: 40px;
+  }
+
+  #overlay .final-score {
+    color: #ffc840;
+    font-size: 96px;
+    font-weight: 800;
+    line-height: 1;
+    margin-bottom: 12px;
+    text-shadow: 0 0 40px rgba(255,200,64,0.4);
+  }
+
+  #overlay .hint {
+    color: rgba(255,255,255,0.4);
+    font-size: 15px;
+    margin-top: 32px;
+  }
+
+  #btn-start {
+    background: #ffc840;
+    color: #0a0a0f;
+    border: none;
+    border-radius: 50px;
+    padding: 16px 48px;
+    font-size: 20px;
+    font-weight: 700;
+    cursor: pointer;
+    letter-spacing: 0.04em;
+    transition: transform 0.15s, box-shadow 0.15s;
+  }
+
+  #btn-start:hover {
+    transform: scale(1.04);
+    box-shadow: 0 0 30px rgba(255,200,64,0.5);
+  }
+
+  #hand-hint {
+    color: rgba(255,255,255,0.3);
+    font-size: 14px;
+    margin-top: 16px;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div id="score-box">
+    <div id="score-label">Score</div>
+    <div id="score">0</div>
+  </div>
+  <div id="lives-box">
+    <div class="life-dot" id="l1"></div>
+    <div class="life-dot" id="l2"></div>
+    <div class="life-dot" id="l3"></div>
+  </div>
+</div>
+
+<div id="combo">✦ COMBO x<span id="combo-num">2</span></div>
+
+<div id="status" class="disconnected">● Connecting to Kinect bridge…</div>
+
+<div id="overlay">
+  <h1>🍉 Fruit Ninja</h1>
+  <div class="sub">Kinect Edition</div>
+  <button id="btn-start">Start Game</button>
+  <div id="hand-hint">Swing your hands to slice fruit — miss 3 and it's over!</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W, H;
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── STATE ─────────────────────────────────────────────────────────────────────
+let score = 0, lives = 3, running = false;
+let comboCount = 0, comboTimer = 0;
+let fruits = [], slashParticles = [], juiceParticles = [], bombList = [];
+let handPositions = []; // [{x, y, prevX, prevY}]
+let difficultyLevel = 1;
+let spawnTimer = 0;
+let mouseHand = { x: -1, y: -1, prevX: -1, prevY: -1 };
+
+// ── KINECT WS ──────────────────────────────────────────────────────────────────
+const statusEl = document.getElementById('status');
+let ws, kinectHands = [];
+
+function connectKinect() {
+  try {
+    ws = new WebSocket('ws://localhost:8080');
+    ws.onopen = () => {
+      statusEl.textContent = '● Kinect connected';
+      statusEl.className = 'connected';
+    };
+    ws.onclose = () => {
+      statusEl.textContent = '● Kinect disconnected — using mouse';
+      statusEl.className = 'disconnected';
+      kinectHands = [];
+      setTimeout(connectKinect, 3000);
+    };
+    ws.onerror = () => {
+      statusEl.textContent = '● No Kinect — using mouse';
+      statusEl.className = 'disconnected';
+    };
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+      if (data.type === 'bodies' && data.bodies.length > 0) {
+        const body = data.bodies[0];
+        const hands = [];
+        for (const side of ['handLeft', 'handRight']) {
+          const j = body.joints[side];
+          if (j && j.tracked) {
+            hands.push({ x: j.x * W, y: j.y * H });
+          }
+        }
+        kinectHands = hands;
+      }
+    };
+  } catch (e) {
+    statusEl.textContent = '● No Kinect — using mouse';
+  }
+}
+connectKinect();
+
+// Mouse fallback
+canvas.addEventListener('mousemove', e => {
+  mouseHand.prevX = mouseHand.x;
+  mouseHand.prevY = mouseHand.y;
+  mouseHand.x = e.clientX;
+  mouseHand.y = e.clientY;
+});
+
+// ── FRUIT DEFINITIONS ─────────────────────────────────────────────────────────
+const FRUITS = [
+  { emoji: '🍉', r: 40, color: '#e23e3e', pts: 1 },
+  { emoji: '🍊', r: 32, color: '#f5841f', pts: 1 },
+  { emoji: '🍋', r: 28, color: '#f5d11f', pts: 2 },
+  { emoji: '🍇', r: 30, color: '#9b59b6', pts: 2 },
+  { emoji: '🍓', r: 26, color: '#e74c6e', pts: 3 },
+  { emoji: '🥭', r: 34, color: '#f39c12', pts: 1 },
+  { emoji: '🍍', r: 36, color: '#e8b010', pts: 2 },
+  { emoji: '🫐', r: 24, color: '#5b6abf', pts: 3 },
+];
+
+function spawnFruit() {
+  const def = FRUITS[Math.floor(Math.random() * FRUITS.length)];
+  const x = def.r + Math.random() * (W - def.r * 2);
+  const speedY = -(10 + Math.random() * 8 + difficultyLevel * 1.5);
+  const speedX = (Math.random() - 0.5) * 5;
+  fruits.push({
+    ...def,
+    x, y: H + def.r,
+    vx: speedX, vy: speedY,
+    rot: 0, rotSpeed: (Math.random() - 0.5) * 0.12,
+    sliced: false,
+    alpha: 1,
+  });
+}
+
+function spawnBomb() {
+  if (difficultyLevel < 2) return;
+  const x = 60 + Math.random() * (W - 120);
+  bombList.push({
+    x, y: H + 40,
+    r: 30,
+    vx: (Math.random() - 0.5) * 4,
+    vy: -(9 + Math.random() * 6 + difficultyLevel),
+    rot: 0, rotSpeed: (Math.random() - 0.5) * 0.08,
+    alpha: 1,
+  });
+}
+
+// ── SLICE DETECTION ────────────────────────────────────────────────────────────
+function lineCircleIntersect(x1, y1, x2, y2, cx, cy, r) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const fx = x1 - cx, fy = y1 - cy;
+  const a = dx*dx + dy*dy;
+  const b = 2*(fx*dx + fy*dy);
+  const c = fx*fx + fy*fy - r*r;
+  let disc = b*b - 4*a*c;
+  if (disc < 0) return false;
+  disc = Math.sqrt(disc);
+  const t1 = (-b - disc) / (2*a);
+  const t2 = (-b + disc) / (2*a);
+  return (t1 >= 0 && t1 <= 1) || (t2 >= 0 && t2 <= 1);
+}
+
+function addJuice(x, y, color) {
+  for (let i = 0; i < 18; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 2 + Math.random() * 8;
+    juiceParticles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 4,
+      r: 3 + Math.random() * 5,
+      color,
+      alpha: 1,
+      life: 0.7 + Math.random() * 0.5,
+    });
+  }
+}
+
+function addSlashTrail(x1, y1, x2, y2) {
+  slashParticles.push({ x1, y1, x2, y2, alpha: 1 });
+}
+
+// ── GAME LOOP ─────────────────────────────────────────────────────────────────
+const scoreEl = document.getElementById('score');
+const comboEl = document.getElementById('combo');
+const comboNumEl = document.getElementById('combo-num');
+const lifeDots = [document.getElementById('l1'), document.getElementById('l2'), document.getElementById('l3')];
+
+function updateLives() {
+  lifeDots.forEach((d, i) => d.classList.toggle('lost', i >= lives));
+}
+
+function showCombo(n) {
+  comboNumEl.textContent = n;
+  comboEl.style.opacity = '1';
+  comboTimer = 90;
+}
+
+let lastTime = 0;
+function loop(ts) {
+  const dt = Math.min((ts - lastTime) / 16.67, 3);
+  lastTime = ts;
+
+  ctx.clearRect(0, 0, W, H);
+
+  if (!running) { requestAnimationFrame(loop); return; }
+
+  // Background subtle gradient
+  const bg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W,H)*0.7);
+  bg.addColorStop(0, '#12121a');
+  bg.addColorStop(1, '#0a0a0f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Build active hands list
+  const hands = kinectHands.length > 0
+    ? kinectHands.map((h, i) => {
+        const prev = handPositions[i] || h;
+        return { x: h.x, y: h.y, prevX: prev.x, prevY: prev.y };
+      })
+    : [{ x: mouseHand.x, y: mouseHand.y, prevX: mouseHand.prevX, prevY: mouseHand.prevY }];
+
+  handPositions = hands.map(h => ({ x: h.x, y: h.y }));
+
+  // Spawn
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    const base = Math.max(28 - difficultyLevel * 3, 10);
+    spawnTimer = base + Math.random() * 20;
+    spawnFruit();
+    if (Math.random() < 0.12 + difficultyLevel * 0.04) spawnFruit();
+    if (Math.random() < 0.08 + difficultyLevel * 0.03) spawnBomb();
+  }
+
+  difficultyLevel = 1 + Math.floor(score / 20);
+
+  // ── SLASH PARTICLES ────────────────────────────────────────────────────────
+  slashParticles = slashParticles.filter(p => p.alpha > 0.02);
+  for (const p of slashParticles) {
+    p.alpha -= 0.07 * dt;
+    ctx.save();
+    ctx.strokeStyle = `rgba(255,255,255,${p.alpha})`;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p.x1, p.y1);
+    ctx.lineTo(p.x2, p.y2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ── JUICE PARTICLES ────────────────────────────────────────────────────────
+  juiceParticles = juiceParticles.filter(p => p.alpha > 0.02);
+  for (const p of juiceParticles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 0.3 * dt;
+    p.alpha -= (0.02 / p.life) * dt;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.fillStyle = p.color + Math.floor(p.alpha * 255).toString(16).padStart(2,'0');
+    ctx.fill();
+  }
+
+  // ── FRUITS ────────────────────────────────────────────────────────────────
+  let slicedThisFrame = 0;
+  fruits = fruits.filter(f => f.y < H + 100 && f.alpha > 0.01);
+
+  for (const f of fruits) {
+    if (f.sliced) {
+      f.alpha -= 0.06 * dt;
+      f.vy += 0.5 * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+    } else {
+      f.vy += 0.28 * dt;
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot += f.rotSpeed * dt;
+
+      // Check if it fell off screen (missed)
+      if (f.y > H + f.r && !f.sliced) {
+        f.sliced = true; // mark as gone
+        lives = Math.max(0, lives );
+        updateLives();
+        comboCount = 0;
+        if (lives === 0) endGame();
+        continue;
+      }
+
+      // Slice check against each hand
+      for (const hand of hands) {
+        if (hand.prevX < 0) continue;
+        const moved = Math.hypot(hand.x - hand.prevX, hand.y - hand.prevY);
+        if (moved < 5) continue; // too slow
+
+        if (lineCircleIntersect(hand.prevX, hand.prevY, hand.x, hand.y, f.x, f.y, f.r)) {
+          f.sliced = true;
+          slicedThisFrame++;
+          addJuice(f.x, f.y, f.color);
+          addSlashTrail(hand.prevX, hand.prevY, hand.x, hand.y);
+          const pts = f.pts * (comboCount > 1 ? Math.floor(comboCount/2) + 1 : 1);
+          score += pts;
+          scoreEl.textContent = score;
+          break;
+        }
+      }
+    }
+
+    // Draw fruit
+    ctx.save();
+    ctx.globalAlpha = f.alpha;
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rot);
+    ctx.font = `${f.r * 2}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(f.emoji, 0, 0);
+    if (f.sliced) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-f.r, 0);
+      ctx.lineTo(f.r, 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Combo tracking
+  if (slicedThisFrame > 1) {
+    comboCount += slicedThisFrame;
+    showCombo(comboCount);
+  } else if (slicedThisFrame === 1) {
+    comboCount++;
+    if (comboCount >= 3) showCombo(comboCount);
+  }
+
+  if (comboTimer > 0) {
+    comboTimer -= dt;
+    if (comboTimer <= 0) {
+      comboEl.style.opacity = '0';
+      comboCount = 0;
+    }
+  }
+
+  // ── BOMBS ────────────────────────────────────────────────────────────────
+  bombList = bombList.filter(b => b.y < H + 80 && b.alpha > 0.01);
+
+  for (const b of bombList) {
+    if (!b.exploded) {
+      b.vy += 0.28 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.rot += b.rotSpeed * dt;
+
+      for (const hand of hands) {
+        if (hand.prevX < 0) continue;
+        const moved = Math.hypot(hand.x - hand.prevX, hand.y - hand.prevY);
+        if (moved < 5) continue;
+
+        if (lineCircleIntersect(hand.prevX, hand.prevY, hand.x, hand.y, b.x, b.y, b.r)) {
+          b.exploded = true;
+          lives = Math.max(0, lives - 1);
+          updateLives();
+          comboCount = 0;
+          // Explosion ring
+          for (let i = 0; i < 30; i++) {
+            const a = Math.random() * Math.PI*2;
+            const sp = 3 + Math.random() * 10;
+            juiceParticles.push({ x: b.x, y: b.y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp - 3, r: 4+Math.random()*5, color: '#ff6600', alpha: 1, life: 0.8 });
+          }
+          if (lives === 0) endGame();
+          break;
+        }
+      }
+    } else {
+      b.alpha -= 0.08 * dt;
+    }
+
+    ctx.save();
+    ctx.globalAlpha = b.alpha ?? 1;
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.rot);
+    ctx.font = `${b.r * 2}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('💣', 0, 0);
+    ctx.restore();
+  }
+
+  // ── HAND CURSORS ────────────────────────────────────────────────────────
+  for (const hand of hands) {
+    if (hand.x < 0) continue;
+    ctx.beginPath();
+    ctx.arc(hand.x, hand.y, 18, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(hand.x, hand.y, 3, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.fill();
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// ── OVERLAY / GAME CONTROL ────────────────────────────────────────────────────
+const overlay = document.getElementById('overlay');
+const btnStart = document.getElementById('btn-start');
+
+function startGame() {
+  score = 0; lives = 3; running = true;
+  fruits = []; bombList = []; juiceParticles = []; slashParticles = [];
+  comboCount = 0; comboTimer = 0; spawnTimer = 0; difficultyLevel = 1;
+  scoreEl.textContent = '0';
+  updateLives();
+  overlay.style.display = 'none';
+}
+
+function endGame() {
+  running = false;
+  overlay.style.display = 'flex';
+  overlay.innerHTML = `
+    <div class="final-score">${score}</div>
+    <div class="sub">Game Over</div>
+    <button id="btn-start" onclick="startGame()" style="background:#ffc840;color:#0a0a0f;border:none;border-radius:50px;padding:16px 48px;font-size:20px;font-weight:700;cursor:pointer;margin-top:24px;">Play Again</button>
+    <div class="hint" style="color:rgba(255,255,255,0.35);font-size:14px;margin-top:20px;">You missed 3 fruit — game over!</div>
+  `;
+}
+
+btnStart.addEventListener('click', startGame);
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
